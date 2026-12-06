@@ -9,6 +9,7 @@ import {
   Wind,
 } from 'lucide-react';
 import { contentConfig } from '../content.config';
+import { getPreloadedVideoUrl, preloadVideoBlob } from '../utils/imagePreloader';
 
 interface CakeBlowScreenProps {
   onNext: () => void;
@@ -57,6 +58,10 @@ export const CakeBlowScreen: React.FC<CakeBlowScreenProps> = ({ onNext }) => {
   const [phase, setPhase] = useState<CakePhase>('playing');
   const [elapsedSec, setElapsedSec] = useState<number>(0);
   const [isMuted, setIsMuted] = useState<boolean>(false);
+  const [videoSrc, setVideoSrc] = useState<string>(() => getPreloadedVideoUrl(cfg.videoSrc));
+  const [isBuffering, setIsBuffering] = useState<boolean>(
+    () => getPreloadedVideoUrl(cfg.videoSrc) === cfg.videoSrc
+  );
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -67,6 +72,22 @@ export const CakeBlowScreen: React.FC<CakeBlowScreenProps> = ({ onNext }) => {
   const confettiFiredRef = useRef<boolean>(false);
   const particlesRef = useRef<ConfettiPiece[]>([]);
   const playStartWallRef = useRef<number>(0);
+  const hasPlayedFrameRef = useRef<boolean>(false);
+
+  // If the preloaded RAM blob wasn't finished yet when mounted, swap seamlessly if not started
+  useEffect(() => {
+    let active = true;
+    if (videoSrc === cfg.videoSrc) {
+      void preloadVideoBlob(cfg.videoSrc).then((resolved) => {
+        if (active && resolved !== cfg.videoSrc && !hasPlayedFrameRef.current) {
+          setVideoSrc(resolved);
+        }
+      });
+    }
+    return () => {
+      active = false;
+    };
+  }, [cfg.videoSrc, videoSrc]);
 
   const launchConfetti = useCallback(() => {
     if (prefersReduced) return;
@@ -217,13 +238,24 @@ export const CakeBlowScreen: React.FC<CakeBlowScreenProps> = ({ onNext }) => {
     }
 
     if (phaseRef.current !== 'playing') return;
+    hasPlayedFrameRef.current = false;
     playStartWallRef.current = performance.now();
 
     const monitor = () => {
       if (phaseRef.current !== 'playing') return;
       const v = videoRef.current;
-      const wallElapsed = (performance.now() - playStartWallRef.current) / 1000;
-      const t = v && Number.isFinite(v.currentTime) ? v.currentTime : wallElapsed;
+      const hasFrame = Boolean(v && v.readyState >= 2 && v.currentTime > 0.02);
+      if (hasFrame && !hasPlayedFrameRef.current) {
+        hasPlayedFrameRef.current = true;
+        playStartWallRef.current = performance.now() - (v ? v.currentTime * 1000 : 0);
+        setIsBuffering(false);
+      }
+
+      const wallElapsed = hasPlayedFrameRef.current
+        ? (performance.now() - playStartWallRef.current) / 1000
+        : 0;
+      const rawWaitSec = (performance.now() - playStartWallRef.current) / 1000;
+      const t = v && Number.isFinite(v.currentTime) && hasFrame ? v.currentTime : wallElapsed;
       const clamped = Math.min(maxClipSec, Math.max(0, t));
       setElapsedSec(clamped);
 
@@ -233,11 +265,12 @@ export const CakeBlowScreen: React.FC<CakeBlowScreenProps> = ({ onNext }) => {
         launchConfetti();
       }
 
-      // Strictly stop at 5.0s so it never crosses into the 6s-9s relight loop
+      // Strictly stop at 5.0s once playing (with generous 12s safety fallback if network stalls)
       if (
         clamped >= maxClipSec - 0.02 ||
         (v && v.ended) ||
-        wallElapsed >= maxClipSec + 2.2
+        (hasPlayedFrameRef.current && wallElapsed >= maxClipSec + 2.2) ||
+        (!hasPlayedFrameRef.current && rawWaitSec >= 12)
       ) {
         finishClip();
         return;
@@ -357,11 +390,23 @@ export const CakeBlowScreen: React.FC<CakeBlowScreenProps> = ({ onNext }) => {
         <div className="relative w-full max-h-full aspect-video rounded-[18px] sm:rounded-[28px] overflow-hidden bg-[#140e0c] border border-[#F5D0A9]/25 shadow-[0_30px_90px_rgba(0,0,0,0.85),0_0_60px_rgba(232,137,26,0.16)]">
           <video
             ref={videoRef}
-            src={cfg.videoSrc}
+            src={videoSrc}
+            poster="/assets/cake-poster.jpg"
             autoPlay
             playsInline
             preload="auto"
+            onPlaying={() => {
+              hasPlayedFrameRef.current = true;
+              setIsBuffering(false);
+            }}
+            onCanPlay={() => {
+              setIsBuffering(false);
+            }}
             onTimeUpdate={(e) => {
+              if (e.currentTarget.currentTime > 0.02) {
+                hasPlayedFrameRef.current = true;
+                setIsBuffering(false);
+              }
               if (phaseRef.current === 'playing' && e.currentTarget.currentTime >= maxClipSec) {
                 finishClip();
               }
@@ -371,6 +416,13 @@ export const CakeBlowScreen: React.FC<CakeBlowScreenProps> = ({ onNext }) => {
             }}
             className="w-full h-full object-cover object-center"
           />
+
+          {/* Subtle loading indicator only if first frame hasn't arrived yet */}
+          {phase === 'playing' && isBuffering && (
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/25">
+              <div className="w-9 h-9 rounded-full border-2 border-[#FDE68A]/35 border-t-[#F59E0B] animate-spin" />
+            </div>
+          )}
 
           {/* Soft vignette around edges */}
           <div

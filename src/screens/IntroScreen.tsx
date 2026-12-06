@@ -77,6 +77,8 @@ const FilmStripColumn: React.FC<FilmStripColumnProps> = ({
                 <SafeImage
                   src={photo.src}
                   alt={photo.alt}
+                  loading={index < 12 ? 'eager' : 'lazy'}
+                  fetchPriority={index < 6 ? 'high' : 'auto'}
                   className={`w-full h-full object-cover ${photo.crop || 'object-[50%_22%]'} contrast-[1.04] sepia-[0.06]`}
                 />
               </div>
