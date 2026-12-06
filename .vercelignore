@@ -1,0 +1,5 @@
+node_modules
+public/assets/aistudio
+src/assets/images
+.env
+.env.*
